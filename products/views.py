@@ -3,7 +3,8 @@ from django.urls import reverse_lazy
 from django.views.generic import CreateView, ListView, DetailView,View,UpdateView
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.db.models import Q
+from django.db.models import Q,F
+from django.db.models.functions import Cast
 
 from users.models import CustomUser
 from orders.models import UserOrder
@@ -11,45 +12,75 @@ from .forms import ItemForm, ReviewForm
 from .models import Category, SubCategory, Item, Review
 
 class ItemCreateView(CreateView):
-    model = Item
-    form_class = ItemForm
-    template_name = 'item_create.html'
-    success_url = reverse_lazy('home')
+    def get(self, request, *args, **kwargs):
+        form = ItemForm()
+        return render(request, 'item_create.html', {'form': form})
 
+    def post(self, request, *args, **kwargs):
+        form = ItemForm(request.POST, request.FILES)
+        if form.is_valid():
+            form.save(commit=True, user=request.user)
+            return redirect('home')
+        return render(request, 'item_create.html', {'form': form})
+    
 class ItemListView(View):
     template_name = 'home.html'
 
-    def get(self, request, *args, **kwargs):
-        # Handle initial page load or reset filters
-        categories = Category.objects.all()
-        subcategories = SubCategory.objects.all()
+    def get_filtered_items(self, request):
+        query = request.GET.get('q')
+        category = request.GET.get('category') or request.POST.get('category')
+        subcategory = request.GET.get('subcategory') or request.POST.get('subcategory')
+        sort_by = request.GET.get('sort_by') or request.POST.get('sort_by')
+
         items = Item.objects.all()
 
-        return render(request, self.template_name, {
-            'categories': categories,
-            'subcategories': subcategories,
-            'items': items,
-        })
+        if query:
+            items = items.filter(
+                Q(name__icontains=query) | 
+                Q(category__name__icontains=query) | 
+                Q(subcategories__name__icontains=query)
+            ).distinct()
 
-    def post(self, request, *args, **kwargs):
-        category = request.POST.get('category')
-        subcategory = request.POST.get('subcategory')
-        items = Item.objects.all()
         if category:
             items = items.filter(category__name=category)
         if subcategory:
             items = items.filter(subcategories__name=subcategory)
+
+        if sort_by == 'price_asc':
+            items = items.order_by('discounted_price')
+        elif sort_by == 'price_desc':
+            items = items.order_by('-discounted_price')
+        elif sort_by == 'rating_asc':
+            items = items.order_by('avg_rating')
+        elif sort_by == 'rating_desc':
+            items = items.order_by('-avg_rating')
+        elif sort_by == 'rating_desc_price_asc':
+            items = items.order_by('-avg_rating', 'discounted_price')
+        elif sort_by == 'rating_asc_price_asc':
+            items = items.order_by('avg_rating', 'discounted_price')
+
+
+        return items, category, subcategory, sort_by, query
+
+    def get(self, request, *args, **kwargs):
+        items, category, subcategory, sort_by, query = self.get_filtered_items(request)
+
         categories = Category.objects.all()
         subcategories = SubCategory.objects.all()
+
         return render(request, self.template_name, {
             'categories': categories,
             'subcategories': subcategories,
             'items': items,
             'selected_category': category,
             'selected_subcategory': subcategory,
+            'selected_sort': sort_by,
+            'query': query,
         })
 
-    
+    def post(self, request, *args, **kwargs):
+        return self.get(request, *args, **kwargs)
+  
 class ItemDetailView(DetailView):
     model = Item
     template_name = 'product_detail.html'
@@ -59,16 +90,17 @@ class ItemDetailView(DetailView):
         # Fetch all reviews for the specific item
         context['reviews'] = Review.objects.filter(item=self.object).order_by('-created_at')  
         return context
-
+"""
 class SearchResultsListView(ListView):
     model = Item
     context_object_name = 'items'
-    template_name = 'search_results.html'
+    template_name = 'home.html'  
 
     def get_queryset(self):
         query = self.request.GET.get('q')
+        
         if not query:
-            return Item.objects.none()  
+            return Item.objects.none()
 
         items = Item.objects.filter(
             Q(name__icontains=query) | 
@@ -76,16 +108,11 @@ class SearchResultsListView(ListView):
             Q(subcategories__name__icontains=query)
         ).distinct()
 
-        if not items.exists():
-            messages.warning(self.request, "No such item found.")
-            return Item.objects.none()  
-
-        return items
-
     def get(self, request, *args, **kwargs):
         if not self.get_queryset().exists():
             return redirect('home')  
         return super().get(request, *args, **kwargs)
+"""
 
 class ReviewView(LoginRequiredMixin, View):
     def get(self, request, *args, **kwargs):
@@ -114,6 +141,7 @@ class ReviewView(LoginRequiredMixin, View):
             return redirect('home')
 
         return render(request, 'review_form.html', {'form': form})
+
 
 class SellerItemListView(LoginRequiredMixin, ListView):
     model = Item
